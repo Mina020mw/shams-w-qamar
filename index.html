@@ -41,28 +41,6 @@
     }
     #sky:active { cursor: grabbing; }
 
-    .hud {
-        position: fixed;
-        top: 0;
-        left: 0;
-        right: 0;
-        padding: max(20px, env(safe-area-inset-top)) 22px 0;
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 16px;
-        pointer-events: none;
-        font-size: 10px;
-        letter-spacing: .34em;
-        text-transform: uppercase;
-        color: var(--faint);
-    }
-    .hud b {
-        font-weight: 500;
-        color: var(--dim);
-        letter-spacing: .30em;
-    }
-    .hud .ar { letter-spacing: 0; text-transform: none; font-size: 12px; color: var(--faint); }
 
     .hint {
         position: fixed;
@@ -190,11 +168,6 @@
 <body>
 <canvas id="sky" aria-hidden="true"></canvas>
 
-<div class="hud">
-    <b>mina wael</b>
-    <span class="ar">مينا وائل</span>
-</div>
-
 <div id="gate">
     <p class="mark">word sky</p>
     <h1>بحبك</h1>
@@ -203,7 +176,7 @@
 </div>
 <button id="sound" type="button" aria-pressed="false">♪ sound off</button>
 
-<p class="credit">a small thing by mina wael</p>
+<p class="credit">a small thing by mina</p>
 
 <noscript><p style="position:fixed;inset:0;display:grid;place-items:center;font:14px sans-serif;color:#888">This one needs JavaScript.</p></noscript>
 
@@ -219,7 +192,8 @@
     const AUDIO = {
         src: 'track.mp3',
         volume: 0.55,
-        loop: true
+        loop: true,
+        fadeIn: 3.2
     };
 </script>
 
@@ -314,6 +288,7 @@ function mountWordSky(canvas) {
     let pointer = { x: 0, y: 0, px: 0, py: 0, down: false, moved: 0, downAt: 0 };
     let running = false, startAt = 0, glowA = 0, burstSeq = 0, seedClock = 0;
     let energy = 0, par = { x: 0, y: 0, tx: 0, ty: 0 };
+    let burstCount = 0, usingTouch = false, touchId = null;
     let ripples = [], hop = { next: 2.6, t0: -9, from: 0, to: 1 };
     const SWEEP_TIME = 9.5;
 
@@ -520,6 +495,7 @@ function mountWordSky(canvas) {
     }
 
     function burst(x, y, count) {
+        burstCount++;
         let best = lobes[0], bestD = Infinity;
         for (const lobe of lobes) {
             const p = lobePos(lobe);
@@ -737,6 +713,7 @@ function mountWordSky(canvas) {
     }
 
     function onDown(e) {
+        if (e.pointerType === 'touch') return;   /* touch is handled below */
         pointer.down = true;
         pointer.moved = 0;
         pointer.downAt = t;
@@ -744,6 +721,7 @@ function mountWordSky(canvas) {
         pointer.py = pointer.y = e.clientY;
     }
     function onMove(e) {
+        if (usingTouch) return;
         pointer.x = e.clientX;
         pointer.y = e.clientY;
         par.tx = clamp((e.clientX - W / 2) * 0.05, -16, 16);
@@ -759,6 +737,7 @@ function mountWordSky(canvas) {
         spin += k * 0.0013;
     }
     function onUp(e) {
+        if (usingTouch) return;
         if (!pointer.down) return;
         pointer.down = false;
         if (pointer.moved < 14 && t - pointer.downAt < 0.6) {
@@ -766,6 +745,57 @@ function mountWordSky(canvas) {
             ripple(e.clientX, e.clientY);
         }
     }
+
+    /* ── real touch: phones deliver these, and preventDefault on the move keeps
+       the browser from turning the drag into a page gesture ── */
+    function touchAt(list) {
+        for (let i = 0; i < list.length; i++) if (list[i].identifier === touchId) return list[i];
+        return null;
+    }
+    function tDown(e) {
+        const c = e.changedTouches && e.changedTouches[0];
+        if (!c) return;
+        usingTouch = true;
+        touchId = c.identifier;
+        pointer.down = true;
+        pointer.moved = 0;
+        pointer.downAt = t;
+        pointer.px = pointer.x = c.clientX;
+        pointer.py = pointer.y = c.clientY;
+        if (e.cancelable) e.preventDefault();
+    }
+    function tMove(e) {
+        if (!pointer.down) return;
+        const c = touchAt(e.changedTouches || e.touches);
+        if (!c) return;
+        pointer.x = c.clientX;
+        pointer.y = c.clientY;
+        par.tx = clamp((c.clientX - W / 2) * 0.05, -16, 16);
+        par.ty = clamp((c.clientY - H / 2) * 0.05, -16, 16);
+        const dx = pointer.x - pointer.px;
+        const dy = pointer.y - pointer.py;
+        pointer.px = pointer.x;
+        pointer.py = pointer.y;
+        pointer.moved += Math.abs(dx) + Math.abs(dy);
+        const k = portrait ? dy : dx;
+        spinV += k * 0.00022;
+        spin += k * 0.0013;
+        if (e.cancelable) e.preventDefault();
+    }
+    function tUp(e) {
+        const c = touchAt(e.changedTouches || e.touches);
+        if (!pointer.down) return;
+        touchId = null;
+        usingTouch = false;
+        pointer.down = false;
+        const x = c ? c.clientX : pointer.x, y = c ? c.clientY : pointer.y;
+        if (pointer.moved < 14 && t - pointer.downAt < 0.6) {
+            burst(x, y, 9);
+            ripple(x, y);
+        }
+        if (e.cancelable) e.preventDefault();
+    }
+
     function onWheel(e) {
         if (Math.abs(e.deltaY) < 1) return;
         spinV += clamp(e.deltaY, -40, 40) * 0.00005;
@@ -778,6 +808,10 @@ function mountWordSky(canvas) {
     }
 
     canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('touchstart', tDown, { passive: false });
+    canvas.addEventListener('touchmove', tMove, { passive: false });
+    canvas.addEventListener('touchend', tUp, { passive: false });
+    canvas.addEventListener('touchcancel', tUp, { passive: false });
     window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerup', onUp);
     canvas.addEventListener('wheel', onWheel, { passive: false });
@@ -800,6 +834,7 @@ function mountWordSky(canvas) {
         },
         layout,
         tap(x, y) { burst(x, y, 9); ripple(x, y); },
+        state() { return { spin, theta, spinV, bursts: burstCount, ripples: ripples.length, down: pointer.down, moved: pointer.moved, touch: usingTouch, portrait, R, W, H }; },
         hop() { hopWord(0, 1); }
     };
 }
@@ -811,6 +846,7 @@ const beginBtn = document.getElementById('begin');
 const soundBtn = document.getElementById('sound');
 
 const sky = mountWordSky(canvas);
+window.__sky = sky;   /* read-only handle, used by the touch check */
 
 /* audio, muted until asked for */
 let audio = null;
@@ -839,8 +875,35 @@ function setSound(on) {
     soundOn = on;
     soundBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
     soundBtn.textContent = on ? '♪ sound on' : '♪ sound off';
-    if (on) { el.play().catch(() => setSound(false)); }
+    if (on) { fadeUp(); el.play().catch(() => setSound(false)); }
     else { el.pause(); }
+}
+
+/* gentle fade-in at the very start, done in the audio graph so the track file
+   itself stays seamless: a baked-in fade would dip on every loop turn. */
+let actx = null, gainNode = null, wired = false;
+function fadeUp() {
+    if (!AUDIO.fadeIn) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try {
+        if (!actx) actx = new AC();
+        const run = () => {
+            if (!wired) {
+                const node = actx.createMediaElementSource(audioEl());
+                gainNode = actx.createGain();
+                node.connect(gainNode);
+                gainNode.connect(actx.destination);
+                wired = true;
+            }
+            const t0 = actx.currentTime;
+            gainNode.gain.cancelScheduledValues(t0);
+            gainNode.gain.setValueAtTime(0.0001, t0);
+            gainNode.gain.linearRampToValueAtTime(AUDIO.volume, t0 + AUDIO.fadeIn);
+        };
+        const ready = actx.state === 'running' ? Promise.resolve() : actx.resume();
+        ready.then(() => { if (actx.state === 'running') run(); }).catch(() => {});
+    } catch (e) { /* no audio graph: the element plays at its own volume */ }
 }
 
 soundBtn.addEventListener('click', () => {
