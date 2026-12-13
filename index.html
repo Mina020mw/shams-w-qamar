@@ -147,7 +147,11 @@
     #begin i { font-style: normal; opacity: .55; margin-left: 10px; letter-spacing: .12em; }
 
     #sound {
-        margin-top: 26px;
+        position: fixed;
+        left: 50%;
+        transform: translateX(-50%);
+        bottom: calc(max(10px, env(safe-area-inset-bottom)) + 26px);
+        z-index: 5;
         appearance: none;
         border: 0;
         background: none;
@@ -158,7 +162,8 @@
         text-transform: lowercase;
         cursor: pointer;
         padding: 10px 14px;
-        transition: color .3s ease;
+        opacity: .8;
+        transition: color .3s ease, opacity .3s ease;
     }
     #sound:hover { color: var(--dim); }
     #sound[aria-disabled="true"] { opacity: .45; cursor: default; }
@@ -195,8 +200,8 @@
     <h1>بحبك</h1>
     <p class="sub">I love you, in every language I could find. Two quiet spheres of it, drifting past each other.</p>
     <button id="begin" type="button">begin<i>ابدأ</i></button>
-    <button id="sound" type="button" aria-pressed="false">♪ sound off</button>
 </div>
+<button id="sound" type="button" aria-pressed="false">♪ sound off</button>
 
 <p class="credit">a small thing by mina wael</p>
 
@@ -321,7 +326,7 @@ function mountWordSky(canvas) {
         canvas.height = Math.round(H * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         portrait = H > W * 1.05;
-        R = portrait ? Math.min(W * 0.32, H * 0.17) : Math.min(H * 0.305, W * 0.185);
+        R = portrait ? Math.min(W * 0.365, H * 0.205) : Math.min(H * 0.305, W * 0.185);
         R = clamp(R, 72, 320);
         FS = clamp(R * 0.05, 7.4, 11.5);
         buildStars();
@@ -467,9 +472,16 @@ function mountWordSky(canvas) {
         const c = Math.cos(th), s = Math.sin(th);
         let cx, cy;
         if (portrait) {
+            /* two separate discs: the sun up left of centre, the moon below and right,
+               far enough apart that each keeps its own round silhouette */
             const wob = R * 0.07;
-            if (lobe.side === 'sun') { cx = W / 2 - R * 0.40 + c * wob; cy = H * 0.34 + s * wob; }
-            else { cx = W / 2 + R * 0.74 + c * wob; cy = H * 0.34 + R * 1.02 + s * wob; }
+            const mR = R * 0.78;
+            const dx = R * 0.60;
+            const need = R + mR + R * 0.12;
+            const dy = Math.sqrt(Math.max(R * 0.5, need * need - dx * dx));
+            const sunCy = H * 0.355;
+            if (lobe.side === 'sun') { cx = W / 2 - dx / 2 + c * wob; cy = sunCy + s * wob; }
+            else { cx = W / 2 + dx / 2 + c * wob; cy = sunCy + dy + s * wob; }
         } else { cx = W / 2 + c * A; cy = H / 2 + s * A * 0.16; }
         cx += par.x * 0.55;
         cy += par.y * 0.55;
@@ -810,6 +822,9 @@ function audioEl() {
         audio.loop = !!AUDIO.loop;
         audio.volume = AUDIO.volume;
         audio.preload = 'none';
+        audio.setAttribute('playsinline', '');
+        audio.hidden = true;
+        document.body.appendChild(audio);
     }
     return audio;
 }
