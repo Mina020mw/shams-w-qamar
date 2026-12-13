@@ -23,6 +23,8 @@
     html, body {
         margin: 0;
         height: 100%;
+        touch-action: none;
+        overscroll-behavior: none;
         background: var(--bg);
         color: var(--ink);
         font-family: var(--font);
@@ -288,7 +290,8 @@ function mountWordSky(canvas) {
     let pointer = { x: 0, y: 0, px: 0, py: 0, down: false, moved: 0, downAt: 0 };
     let running = false, startAt = 0, glowA = 0, burstSeq = 0, seedClock = 0;
     let energy = 0, par = { x: 0, y: 0, tx: 0, ty: 0 };
-    let burstCount = 0, usingTouch = false, touchId = null;
+    let burstCount = 0, usingTouch = false;
+    let flip = { t0: -9, dur: 0.95, from: 0, to: 0 };
     let ripples = [], hop = { next: 2.6, t0: -9, from: 0, to: 1 };
     const SWEEP_TIME = 9.5;
 
@@ -301,7 +304,7 @@ function mountWordSky(canvas) {
         canvas.height = Math.round(H * dpr);
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         portrait = H > W * 1.05;
-        R = portrait ? Math.min(W * 0.365, H * 0.205) : Math.min(H * 0.305, W * 0.185);
+        R = portrait ? Math.min(W * 0.31, H * 0.18) : Math.min(H * 0.305, W * 0.185);
         R = clamp(R, 72, 320);
         FS = clamp(R * 0.05, 7.4, 11.5);
         buildStars();
@@ -442,25 +445,37 @@ function mountWordSky(canvas) {
     function lobeR(lobe) { return lobe.side === 'sun' ? R : R * (portrait ? 0.78 : 0.72); }
 
     function lobePos(lobe) {
-        const A = R * (portrait ? 1.16 : 1.04);
+        /* the two travel round one ring, half a turn apart: turning the ring
+           walks them past each other, and the one nearer the front of the ring
+           is bigger and brighter while the other sits dimmer behind it */
         const th = theta + lobe.phase;
         const c = Math.cos(th), s = Math.sin(th);
-        let cx, cy;
+        let cx, cy, z;
         if (portrait) {
-            /* two separate discs: the sun up left of centre, the moon below and right,
-               far enough apart that each keeps its own round silhouette */
-            const wob = R * 0.07;
-            const mR = R * 0.78;
-            const dx = R * 0.60;
-            const need = R + mR + R * 0.12;
-            const dy = Math.sqrt(Math.max(R * 0.5, need * need - dx * dx));
-            const sunCy = H * 0.355;
-            if (lobe.side === 'sun') { cx = W / 2 - dx / 2 + c * wob; cy = sunCy + s * wob; }
-            else { cx = W / 2 + dx / 2 + c * wob; cy = sunCy + dy + s * wob; }
-        } else { cx = W / 2 + c * A; cy = H / 2 + s * A * 0.16; }
+            const ax = R * 0.70, ay = R * 1.25, wob = R * 0.05;
+            cx = W / 2 + s * ax + c * wob;
+            cy = H * 0.47 + c * ay + s * wob;
+            z = c;
+        } else {
+            const A = R * 1.04;
+            cx = W / 2 + c * A;
+            cy = H / 2 + s * A * 0.16;
+            z = s;
+        }
         cx += par.x * 0.55;
         cy += par.y * 0.55;
-        return { cx, cy, depth: s, scale: (1 + s * 0.05) * (1 + energy * 0.045), alpha: 0.44 + 0.56 * (s + 1) / 2 };
+        const front = (z + 1) / 2;
+        return {
+            cx, cy, depth: z,
+            scale: (0.90 + 0.16 * front) * (1 + energy * 0.045),
+            alpha: 0.30 + 0.70 * front
+        };
+    }
+
+    function startFlip(dir) {
+        flip.from = theta;
+        flip.to = theta + (dir < 0 ? -1 : 1) * Math.PI;
+        flip.t0 = t;
     }
 
     function ripple(x, y, maxR) {
@@ -536,8 +551,15 @@ function mountWordSky(canvas) {
         sweep = clamp(age / SWEEP_TIME, 0, 1);
         glowA += ((sweep > 0.02 ? 1 : 0) - glowA) * Math.min(1, dt * 1.5);
 
-        const speed = reduce ? 0.05 : 0.20;
-        theta += (speed + spin) * dt;
+        const speed = reduce ? 0.04 : 0.12;
+        if (flip.t0 >= 0) {
+            const p = Math.min(1, (t - flip.t0) / flip.dur);
+            const e = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+            theta = flip.from + (flip.to - flip.from) * e;
+            if (p >= 1) flip.t0 = -9;
+        } else {
+            theta += (speed + spin) * dt;
+        }
         spin += spinV * dt;
         spinV *= Math.exp(-2.4 * dt);
         spin *= Math.exp(-0.7 * dt);
@@ -712,87 +734,111 @@ function mountWordSky(canvas) {
         requestAnimationFrame(frame);
     }
 
-    function onDown(e) {
-        if (e.pointerType === 'touch') return;   /* touch is handled below */
+    /* ── one gesture reader for mouse and finger ──────────────────────────
+       spin  : the disc turns under the finger, on the axis the layout uses
+       turn  : the free axis, a decisive swipe, flips the two past each other
+       tap   : barely moves, so it bursts
+       ─────────────────────────────────────────────────────────────────── */
+    const FREE_AXIS = () => (portrait ? 'x' : 'y');
+    const SPIN_AXIS = () => (portrait ? 'y' : 'x');
+    let gesture = null;
+
+    function gestureStart(x, y) {
+        gesture = { sx: x, sy: y, axis: null, travel: 0, free: 0, turned: false };
         pointer.down = true;
         pointer.moved = 0;
         pointer.downAt = t;
-        pointer.px = pointer.x = e.clientX;
-        pointer.py = pointer.y = e.clientY;
-    }
-    function onMove(e) {
-        if (usingTouch) return;
-        pointer.x = e.clientX;
-        pointer.y = e.clientY;
-        par.tx = clamp((e.clientX - W / 2) * 0.05, -16, 16);
-        par.ty = clamp((e.clientY - H / 2) * 0.05, -16, 16);
-        if (!pointer.down) return;
-        const dx = pointer.x - pointer.px;
-        const dy = pointer.y - pointer.py;
-        pointer.px = pointer.x;
-        pointer.py = pointer.y;
-        pointer.moved += Math.abs(dx) + Math.abs(dy);
-        const k = portrait ? dy : dx;
-        spinV += k * 0.00022;
-        spin += k * 0.0013;
-    }
-    function onUp(e) {
-        if (usingTouch) return;
-        if (!pointer.down) return;
-        pointer.down = false;
-        if (pointer.moved < 14 && t - pointer.downAt < 0.6) {
-            burst(e.clientX, e.clientY, 9);
-            ripple(e.clientX, e.clientY);
-        }
+        pointer.px = pointer.x = x;
+        pointer.py = pointer.y = y;
     }
 
-    /* ── real touch: phones deliver these, and preventDefault on the move keeps
-       the browser from turning the drag into a page gesture ── */
-    function touchAt(list) {
-        for (let i = 0; i < list.length; i++) if (list[i].identifier === touchId) return list[i];
-        return null;
-    }
-    function tDown(e) {
-        const c = e.changedTouches && e.changedTouches[0];
-        if (!c) return;
-        usingTouch = true;
-        touchId = c.identifier;
-        pointer.down = true;
-        pointer.moved = 0;
-        pointer.downAt = t;
-        pointer.px = pointer.x = c.clientX;
-        pointer.py = pointer.y = c.clientY;
-        if (e.cancelable) e.preventDefault();
-    }
-    function tMove(e) {
-        if (!pointer.down) return;
-        const c = touchAt(e.changedTouches || e.touches);
-        if (!c) return;
-        pointer.x = c.clientX;
-        pointer.y = c.clientY;
-        par.tx = clamp((c.clientX - W / 2) * 0.05, -16, 16);
-        par.ty = clamp((c.clientY - H / 2) * 0.05, -16, 16);
-        const dx = pointer.x - pointer.px;
-        const dy = pointer.y - pointer.py;
-        pointer.px = pointer.x;
-        pointer.py = pointer.y;
+    function gestureMove(x, y) {
+        pointer.x = x;
+        pointer.y = y;
+        par.tx = clamp((x - W / 2) * 0.05, -16, 16);
+        par.ty = clamp((y - H / 2) * 0.05, -16, 16);
+        if (!pointer.down || !gesture) return;
+        const dx = x - pointer.px;
+        const dy = y - pointer.py;
+        pointer.px = x;
+        pointer.py = y;
         pointer.moved += Math.abs(dx) + Math.abs(dy);
+        gesture.travel += Math.abs(dx) + Math.abs(dy);
+        if (!gesture.axis) {
+            const tx = x - gesture.sx, ty = y - gesture.sy;
+            if (Math.hypot(tx, ty) > 9) gesture.axis = Math.abs(tx) > Math.abs(ty) ? 'x' : 'y';
+        }
+        if (gesture.axis === FREE_AXIS()) {
+            gesture.free += portrait ? dx : dy;
+            if (!gesture.turned && Math.abs(gesture.free) > 30) {
+                startFlip(Math.sign(gesture.free));
+                gesture.turned = true;
+            }
+            return;
+        }
         const k = portrait ? dy : dx;
         spinV += k * 0.00022;
         spin += k * 0.0013;
-        if (e.cancelable) e.preventDefault();
     }
-    function tUp(e) {
-        const c = touchAt(e.changedTouches || e.touches);
+
+    function gestureEnd(x, y) {
         if (!pointer.down) return;
-        touchId = null;
-        usingTouch = false;
         pointer.down = false;
-        const x = c ? c.clientX : pointer.x, y = c ? c.clientY : pointer.y;
-        if (pointer.moved < 14 && t - pointer.downAt < 0.6) {
+        const quiet = !gesture || (!gesture.turned && pointer.moved < 14);
+        gesture = null;
+        if (quiet && t - pointer.downAt < 0.6) {
             burst(x, y, 9);
             ripple(x, y);
         }
+    }
+
+    /* mouse */
+    function onDown(e) {
+        if (e.pointerType === 'touch') return;   /* fingers go through the touch path */
+        gestureStart(e.clientX, e.clientY);
+    }
+    function onMove(e) {
+        if (usingTouch) return;
+        gestureMove(e.clientX, e.clientY);
+    }
+    function onUp(e) {
+        if (usingTouch) return;
+        gestureEnd(e.clientX, e.clientY);
+    }
+
+    /* ── real touch: bound on the document, not the canvas, so nothing on the
+       way can swallow the gesture; the first move is cancelled so Android
+       cannot claim the drag for scrolling or zooming ── */
+    let touchId = null;
+    function touchAt(list) {
+        for (let i = 0; i < (list ? list.length : 0); i++) if (list[i].identifier === touchId) return list[i];
+        return null;
+    }
+    function onTouchStart(e) {
+        if (e.target && e.target.closest && e.target.closest('button, a, input, select, textarea')) return;
+        const c = e.changedTouches && e.changedTouches[0];
+        if (!c) return;
+        const r = canvas.getBoundingClientRect();
+        if (c.clientX < r.left || c.clientX > r.right || c.clientY < r.top || c.clientY > r.bottom) return;
+        usingTouch = true;
+        touchId = c.identifier;
+        gestureStart(c.clientX, c.clientY);
+        if (e.cancelable) e.preventDefault();
+    }
+    function onTouchMove(e) {
+        if (!usingTouch || !pointer.down) return;
+        const c = touchAt(e.changedTouches) || touchAt(e.touches);
+        if (!c) return;
+        gestureMove(c.clientX, c.clientY);
+        if (e.cancelable) e.preventDefault();
+    }
+    function onTouchEnd(e) {
+        if (!usingTouch) return;
+        const c = touchAt(e.changedTouches);
+        if (!c && e.type !== 'touchcancel') return;
+        touchId = null;
+        usingTouch = false;
+        gestureEnd(c ? c.clientX : pointer.x, c ? c.clientY : pointer.y);
         if (e.cancelable) e.preventDefault();
     }
 
@@ -808,12 +854,12 @@ function mountWordSky(canvas) {
     }
 
     canvas.addEventListener('pointerdown', onDown);
-    canvas.addEventListener('touchstart', tDown, { passive: false });
-    canvas.addEventListener('touchmove', tMove, { passive: false });
-    canvas.addEventListener('touchend', tUp, { passive: false });
-    canvas.addEventListener('touchcancel', tUp, { passive: false });
     window.addEventListener('pointermove', onMove, { passive: true });
     window.addEventListener('pointerup', onUp);
+    document.addEventListener('touchstart', onTouchStart, { passive: false });
+    document.addEventListener('touchmove', onTouchMove, { passive: false });
+    document.addEventListener('touchend', onTouchEnd, { passive: false });
+    document.addEventListener('touchcancel', onTouchEnd, { passive: false });
     canvas.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('keydown', onKey);
     window.addEventListener('resize', layout);
@@ -831,10 +877,11 @@ function mountWordSky(canvas) {
             setTimeout(() => { ripple(b.cx, b.cy, R * 2.2); }, 1150);
             setTimeout(() => { ripple(a.cx + R * 0.6, a.cy, R * 1.9); }, 2300);
             hop.next = t + 3.2;
+            setTimeout(() => { if (running && flip.t0 < 0) startFlip(1); }, 4200);
         },
         layout,
         tap(x, y) { burst(x, y, 9); ripple(x, y); },
-        state() { return { spin, theta, spinV, bursts: burstCount, ripples: ripples.length, down: pointer.down, moved: pointer.moved, touch: usingTouch, portrait, R, W, H }; },
+        state() { return { spin, theta, spinV, flipping: flip.t0 >= 0, bursts: burstCount, ripples: ripples.length, down: pointer.down, moved: pointer.moved, touch: usingTouch, portrait, R, W, H }; },
         hop() { hopWord(0, 1); }
     };
 }
